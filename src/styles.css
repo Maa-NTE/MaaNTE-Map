@@ -281,8 +281,49 @@ p {
     linear-gradient(rgba(6, 12, 20, 0.16), transparent 14%, transparent 86%, rgba(6, 12, 20, 0.2));
 }
 
-.leaflet-tile {
+.standard-map .leaflet-tile {
   filter: var(--map-tile-filter);
+}
+
+/* Subpixel transforms can expose the canvas between adjacent tiles. */
+.map-canvas--fractional .leaflet-tile {
+  min-width: calc(var(--tile-size) + 2px);
+  min-height: calc(var(--tile-size) + 2px);
+  margin: -1px;
+}
+
+.map-layers {
+  position: absolute;
+  z-index: 690;
+  right: 64px;
+  bottom: 68px;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 2px;
+  padding: 4px;
+  border-radius: 14px;
+}
+
+.map-layers button {
+  min-width: 50px;
+  height: 32px;
+  padding: 0 9px;
+  border: none;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink-primary);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.map-layers button:hover {
+  background: var(--surface-tint);
+}
+
+.map-layers button[aria-pressed='true'] {
+  background: var(--accent-gradient);
+  color: var(--ink-on-accent);
 }
 
 /* ==========================================================================
@@ -3314,6 +3355,17 @@ kbd {
 
   .map-hud {
     display: none;
+  }
+
+  .map-layers {
+    right: 58px;
+    bottom: 16px;
+  }
+
+  .map-layers button {
+    height: 36px;
+    min-width: 44px;
+    padding: 0 6px;
   }
 
   .leaflet-bottom.leaflet-right .leaflet-control-zoom {

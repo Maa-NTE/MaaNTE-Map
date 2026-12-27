@@ -18,6 +18,9 @@ const LOCATION_IMAGES_DIR = process.env.MAANTE_LOCATION_IMAGES_DIR
 const MAPSOURCE_TILES_DIR = process.env.MAANTE_MAPSOURCE_TILES_DIR
   ? path.resolve(process.env.MAANTE_MAPSOURCE_TILES_DIR)
   : fileURLToPath(new URL('../MapSource/tiles', import.meta.url))
+const ORTHO_DIR = path.resolve(MAPSOURCE_TILES_DIR, '../ortho')
+const hasOrtho = fs.existsSync(path.join(ORTHO_DIR, '1/0/0.avif'))
+const hasMapTiles = fs.existsSync(path.join(MAPSOURCE_TILES_DIR, '0/0/0.jpg'))
 const MAX_LOCATION_IMAGE_BYTES = 10 * 1024 * 1024
 const LOCATION_IMAGE_PATH_PATTERN = /^\/images\/locations\/([a-z0-9_-]{1,80})\/([a-f0-9]{64})\.(png|jpg|webp|gif)$/
 
@@ -163,7 +166,7 @@ function localMapEditorPlugin() {
   return {
     name: 'local-map-editor',
     configureServer(server) {
-      server.middlewares.use('/mapsource-tiles', (request, response, next) => {
+      const serveTiles = (directory) => (request, response, next) => {
         if (request.method !== 'GET' && request.method !== 'HEAD') {
           next()
           return
@@ -176,19 +179,20 @@ function localMapEditorPlugin() {
           next()
           return
         }
-        if (!relativePath || !/^-?\d+\/\d+\/\d+\.jpg$/.test(relativePath)) {
+        const match = /^-?\d+\/-?\d+\/-?\d+\.(jpg|webp|avif)$/.exec(relativePath)
+        if (!match) {
           next()
           return
         }
 
-        const filePath = path.resolve(MAPSOURCE_TILES_DIR, relativePath)
-        if (!isFileInside(MAPSOURCE_TILES_DIR, filePath) || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+        const filePath = path.resolve(directory, relativePath)
+        if (!isFileInside(directory, filePath) || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
           next()
           return
         }
 
         const stat = fs.statSync(filePath)
-        response.setHeader('Content-Type', 'image/jpeg')
+        response.setHeader('Content-Type', match[1] === 'jpg' ? 'image/jpeg' : `image/${match[1]}`)
         response.setHeader('Content-Length', stat.size)
         response.setHeader('Cache-Control', 'no-cache')
         if (request.method === 'HEAD') {
@@ -196,7 +200,9 @@ function localMapEditorPlugin() {
           return
         }
         fs.createReadStream(filePath).pipe(response)
-      })
+      }
+      server.middlewares.use('/mapsource-tiles', serveTiles(MAPSOURCE_TILES_DIR))
+      server.middlewares.use('/ortho', serveTiles(ORTHO_DIR))
 
       server.middlewares.use('/images/locations', (request, response, next) => {
         if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -376,7 +382,21 @@ function localMapEditorPlugin() {
 
 export default defineConfig({
   base: './',
-  plugins: [vue(), localMapEditorPlugin()],
+  define: {
+    'import.meta.env.MAANTE_HAS_ORTHO': JSON.stringify(hasOrtho),
+    'import.meta.env.MAANTE_HAS_TILES': JSON.stringify(hasMapTiles),
+  },
+  plugins: [vue(), localMapEditorPlugin(), {
+    name: 'bundle-map-source',
+    apply: 'build',
+    writeBundle({ dir }) {
+      const assets = fileURLToPath(new URL('./public', import.meta.url))
+      // Skip the obsolete public/tiles pyramid; it uses a different coordinate frame.
+      fs.cpSync(assets, dir, { recursive: true, filter: file => file !== path.join(assets, 'tiles') })
+      if (hasMapTiles) fs.cpSync(MAPSOURCE_TILES_DIR, path.join(dir, 'mapsource-tiles'), { recursive: true })
+      if (hasOrtho) fs.cpSync(ORTHO_DIR, path.join(dir, 'ortho'), { recursive: true })
+    },
+  }],
   server: {
     // The editor writes metadata and category files through /api/map-data. Reloading the page
     // after that write would discard the user's current filters and map state.
@@ -385,6 +405,7 @@ export default defineConfig({
     },
   },
   build: {
+    copyPublicDir: false,
     rollupOptions: {
       output: {
         manualChunks(id) {

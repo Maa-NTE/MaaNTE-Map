@@ -2,10 +2,13 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import L from 'leaflet'
 import { useMapApp } from './composables/useMapApp'
-import { MAP_HEIGHT, MAP_TILE_URL, MAP_WIDTH, TILE_SIZE, gameToMapLatLng, mapPixelToGame, mapPixelToMapLatLng } from './data/locations'
-import { INITIAL_ZOOM, MIN_ZOOM, UI_THEME_STORAGE_KEY } from './constants/mapApp'
+import { TILE_SIZE, gameToMapLatLng, mapPixelToGame, mapPixelToMapLatLng } from './data/locations'
+import { INITIAL_ZOOM, MAX_ZOOM, MIN_ZOOM, UI_THEME_STORAGE_KEY } from './constants/mapApp'
+import { baseMapBounds, hasOrthophoto, setBaseMap } from './utils/baseMap'
 import announcement from './data/announcements.json'
 import ThemeToggle from './components/ThemeToggle.vue'
+
+const panelsTopOffset = ref(104)
 
 // App.vue 保留页面结构，所有交互状态和业务动作都由组合函数提供。
 const {
@@ -75,6 +78,7 @@ const {
   locationForm,
   mapElement,
   mapView,
+  orthophoto,
   mergeAdjacentLocationsEnabled,
   navigationConnectionLabel,
   navigationConnectionStatus,
@@ -128,7 +132,7 @@ const {
   uploadImages,
   visibleCounts,
   visibleLocationIds,
-} = useMapApp()
+} = useMapApp(panelsTopOffset)
 
 const navigationGameCoordinates = computed(() => {
   const explicitPosition = navigationState.value.gamePosition
@@ -180,7 +184,6 @@ const applyUiTheme = (theme) => {
 }
 
 const topbarElement = ref(null)
-const panelsTopOffset = ref(104)
 let topbarResizeObserver = null
 
 const syncTopbarClearance = () => {
@@ -192,7 +195,7 @@ const syncTopbarClearance = () => {
   }
 }
 
-const announcementPanelOpen = ref(true)
+const announcementPanelOpen = ref(!window.matchMedia('(max-width: 900px)').matches)
 
 const normalizeAnnouncementUrl = (value) => {
   if (typeof value !== 'string') {
@@ -224,6 +227,7 @@ const announcementItems = computed(() =>
 const pictureInPictureWindow = ref(null)
 const pictureInPictureError = ref('')
 let pictureInPictureMap = null
+let pictureInPictureBaseLayer = null
 let pictureInPictureMarkerLayer = null
 let pictureInPictureNavigationMarker = null
 let pictureInPictureViewFrame = 0
@@ -479,6 +483,7 @@ const destroyPictureInPictureMap = () => {
   pictureInPictureMarkerLayer = null
   pictureInPictureMap?.remove()
   pictureInPictureMap = null
+  pictureInPictureBaseLayer = null
 }
 
 const bindPictureInPictureDragGuard = (mapContainer, pipWindow) => {
@@ -500,6 +505,16 @@ const bindPictureInPictureDragGuard = (mapContainer, pipWindow) => {
   pipWindow.addEventListener('blur', stopDrag)
 }
 
+const updatePictureInPictureBase = () => {
+  if (!pictureInPictureMap) return
+  pictureInPictureMap.setMaxBounds(baseMapBounds(orthophoto.value).pad(0.06))
+  pictureInPictureBaseLayer = setBaseMap(pictureInPictureMap, pictureInPictureBaseLayer, orthophoto.value, {
+    keepBuffer: 3,
+    updateWhenIdle: false,
+    updateInterval: 80,
+  })
+}
+
 const initializePictureInPictureMap = (pipWindow) => {
   const { document: doc } = pipWindow
   doc.body.replaceChildren()
@@ -512,33 +527,21 @@ const initializePictureInPictureMap = (pipWindow) => {
   doc.body.append(mapContainer)
   bindPictureInPictureDragGuard(mapContainer, pipWindow)
 
-  const bounds = L.latLngBounds([-MAP_HEIGHT, 0], [0, MAP_WIDTH])
   pictureInPictureMap = L.map(mapContainer, {
     crs: L.CRS.Simple,
     minZoom: MIN_ZOOM,
-    maxZoom: 1,
-    maxBounds: bounds.pad(0.18),
+    maxZoom: MAX_ZOOM,
+    zoomSnap: 0,
     zoomControl: false,
     attributionControl: false,
     fadeAnimation: false,
     zoomAnimation: false,
     markerZoomAnimation: false,
   })
-  L.tileLayer(publicAssetUrl(MAP_TILE_URL), {
-    bounds,
-    minZoom: MIN_ZOOM,
-    maxNativeZoom: 0,
-    maxZoom: 1,
-    noWrap: true,
-    tileSize: TILE_SIZE,
-    keepBuffer: 10,
-    updateWhenIdle: false,
-    updateWhenZooming: false,
-    updateInterval: 80,
-  }).addTo(pictureInPictureMap)
+  updatePictureInPictureBase()
   pictureInPictureMarkerLayer = createPictureInPictureMarkerLayer().addTo(pictureInPictureMap)
   if (mapView.value) syncPictureInPictureView()
-  else pictureInPictureMap.setView(bounds.getCenter(), INITIAL_ZOOM)
+  else pictureInPictureMap.setView(baseMapBounds(false).getCenter(), INITIAL_ZOOM)
   syncPictureInPictureMap()
   const refreshSize = () => {
     pictureInPictureMap?.invalidateSize({ animate: false, pan: false })
@@ -588,6 +591,7 @@ const toggleDocumentPictureInPicture = async () => {
 }
 
 watch(uiTheme, applyUiTheme, { immediate: true })
+watch(orthophoto, updatePictureInPictureBase)
 watch(mapView, schedulePictureInPictureViewSync, { deep: true })
 watch([navigationConnectionLabel, navigationConnectionStatus], renderPictureInPictureStatus)
 watch(navigationState, renderPictureInPictureNavigation, { deep: true })
@@ -616,7 +620,16 @@ onBeforeUnmount(() => {
 
 <template>
   <main class="app-shell" :style="{ '--panels-top': `${panelsTopOffset}px` }">
-    <div ref="mapElement" class="map-canvas" />
+    <div
+      ref="mapElement"
+      class="map-canvas"
+      :class="{ 'map-canvas--fractional': mapView && !Number.isInteger(mapView.zoom) }"
+      :style="{ '--tile-size': `${TILE_SIZE}px` }"
+    />
+    <div v-if="hasOrthophoto" class="map-layers glass-panel" role="group" aria-label="地图显示">
+      <button type="button" :aria-pressed="!orthophoto" @click="orthophoto = false">标准</button>
+      <button type="button" :aria-pressed="orthophoto" @click="orthophoto = true">实景</button>
+    </div>
 
     <header ref="topbarElement" class="topbar glass-panel">
       <div class="brand-block topbar-brand">

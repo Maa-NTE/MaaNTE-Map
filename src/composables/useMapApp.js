@@ -3,14 +3,10 @@ import L from 'leaflet'
 import 'leaflet.markercluster'
 import {
   initialMapData,
-  MAP_HEIGHT,
-  MAP_TILE_URL,
   MAP_LOCATOR_SOURCE_HEIGHT,
   MAP_LOCATOR_SOURCE_WIDTH,
   MAP_LOCATOR_COORDINATE_FRAME,
   MAP_LOCATOR_LEGACY_COORDINATE_FRAME,
-  MAP_WIDTH,
-  TILE_SIZE,
   gameToMapLatLng,
   gameToMapPixel,
   legacyWorldToGame,
@@ -27,6 +23,7 @@ import {
   FAVORITES_STORAGE_KEY,
   INITIAL_ZOOM,
   MARKER_FILTERS_STORAGE_KEY,
+  MAX_ZOOM,
   MIN_ZOOM,
   NAVIGATION_CENTER_MAX_STEP_PX,
   NAVIGATION_CENTER_SMOOTHING,
@@ -35,6 +32,7 @@ import {
   ROUTES_STORAGE_KEY,
 } from '../constants/mapApp'
 import { clone, publicAssetUrl } from '../utils/assets'
+import { baseMapBounds, hasOrthophoto, setBaseMap } from '../utils/baseMap'
 import {
   isWildcardNavigationHost,
   normalizeNavigationHost,
@@ -225,7 +223,7 @@ function inspectLocationChangesZip(bytes) {
 }
 
 // 地图应用的主组合函数。App.vue 只关心模板，具体行为在这里按功能区维护。
-export function useMapApp() {
+export function useMapApp(panelsTopOffset) {
   const mapData = ref(clone(initialMapData))
   const categories = computed(() => mapData.value.categories)
   const visibleCategories = computed(() => categories.value.filter((category) => !category.isHidden))
@@ -233,7 +231,6 @@ export function useMapApp() {
   const routes = computed(() => mapData.value.routes)
   const categoryLookup = computed(() => Object.fromEntries(categories.value.map((category) => [category.id, category])))
   const locationLookup = computed(() => Object.fromEntries(locations.value.map((location) => [location.id, location])))
-  const bounds = L.latLngBounds([-MAP_HEIGHT, 0], [0, MAP_WIDTH])
   const isLocalEditor = import.meta.env.DEV
 
   function getInitialCategories() {
@@ -255,6 +252,7 @@ export function useMapApp() {
   const searchInput = ref(null)
   const query = ref('')
   const storedMarkerFilters = readStoredMarkerFilters()
+  const orthophoto = ref(hasOrthophoto && storedMarkerFilters?.orthophoto !== false)
   const initialCategoryIds = new Set(visibleCategories.value.map((category) => category.id))
   const initialTeleportCategoryIds = new Set(
     visibleCategories.value
@@ -311,7 +309,7 @@ export function useMapApp() {
   const navigationPort = ref(normalizeNavigationPort(storedMarkerFilters?.navigationPort || defaultNavigationEndpoint.port))
   const coordinates = ref({ pixelX: 0, pixelY: 0, x: 0, y: 0 })
   const mapView = ref(null)
-  const sidebarCollapsed = ref(false)
+  const sidebarCollapsed = ref(window.matchMedia('(max-width: 900px)').matches)
   const sidebarFooterOpen = ref(storedMarkerFilters?.sidebarFooterOpen !== false)
   const districtFilterOpen = ref(storedMarkerFilters?.districtFilterOpen === true)
   const clearCompletedConfirming = ref(false)
@@ -382,6 +380,7 @@ export function useMapApp() {
 
   // Leaflet 运行时对象：生命周期内创建，卸载时统一清理。
   let map
+  let baseLayer
   let markerLayer
   let arrowLayer
   let navigationMarker
@@ -518,7 +517,8 @@ export function useMapApp() {
       activeCategories.value = getInitialCategories()
     }
 
-    skipNextDistrictAutoFit = Array.isArray(storedFilters?.activeDistricts)
+    // Restoring the initial selection must not fly away from the saved/default viewport.
+    skipNextDistrictAutoFit = true
     activeDistricts.value = new Set(
       Array.isArray(storedFilters?.activeDistricts)
         ? storedFilters.activeDistricts.map((district) => normalizeDistrictLabel(district)).filter(Boolean)
@@ -543,6 +543,7 @@ export function useMapApp() {
     localStorage.setItem(MARKER_FILTERS_STORAGE_KEY, JSON.stringify({
       ...(storedFilters && typeof storedFilters === 'object' ? storedFilters : {}),
       activeCategories: [...activeCategories.value],
+      orthophoto: orthophoto.value,
       activeDistricts: [...activeDistricts.value],
       keepTeleportEnabled: keepTeleportEnabled.value,
       mergeAdjacentLocationsEnabled: mergeAdjacentLocationsEnabled.value,
@@ -2057,7 +2058,50 @@ export function useMapApp() {
   }
 
   function resetView() {
-    map?.setView(bounds.getCenter(), INITIAL_ZOOM)
+    map?.setView(baseMapBounds(false).getCenter(), INITIAL_ZOOM)
+  }
+
+  function mapPadding() {
+    const { x, y } = map.getSize()
+    return {
+      top: Math.min(panelsTopOffset.value, y / 2),
+      bottom: Math.min(x <= 900 ? 92 : 116, y / 4),
+    }
+  }
+
+  // Keep the image between the header and controls. Padding is in screen
+  // pixels so zooming in never leaves a large pannable area past the coast.
+  function constrainView() {
+    const bounds = baseMapBounds(orthophoto.value)
+    const { top, bottom } = mapPadding()
+    const nw = map.project(bounds.getNorthWest()).subtract([8, top])
+    const se = map.project(bounds.getSouthEast()).add([8, bottom])
+    map.panInsideBounds(L.latLngBounds(map.unproject(nw), map.unproject(se)), { animate: false })
+  }
+
+  function updateZoomLimit() {
+    if (!map) return
+    const bounds = baseMapBounds(orthophoto.value)
+    const size = map.getSize()
+    const extent = map.project(bounds.getSouthEast(), 0).subtract(map.project(bounds.getNorthWest(), 0))
+    const { top, bottom } = mapPadding()
+    const scale = Math.min((size.x - 16) / extent.x, (size.y - top - bottom) / extent.y)
+    const min = Math.max(MIN_ZOOM, map.getScaleZoom(scale, 0))
+    const old = map.getMinZoom()
+    const full = map.getZoom() === old
+    map.setMinZoom(min)
+    mapElement.value.dataset.minZoom = String(min)
+    // MarkerCluster allocates its grid for integer zoom levels at creation.
+    if (markerLayer && Math.floor(min) !== Math.floor(old)) rebuildMarkerLayer()
+    if (full) fitBaseMap()
+    else if (map.getZoom() !== undefined) constrainView()
+  }
+
+  function fitBaseMap() {
+    const { top, bottom } = mapPadding()
+    const zoom = map.getMinZoom()
+    const center = map.project(baseMapBounds(orthophoto.value).getCenter(), zoom)
+    map.setView(map.unproject(center.add([0, (bottom - top) / 2]), zoom), zoom, { animate: false })
   }
 
   function updateMapView() {
@@ -2076,7 +2120,7 @@ export function useMapApp() {
     if (!storedMapView) return false
 
     const center = L.latLng(storedMapView.lat, storedMapView.lng)
-    if (!bounds.pad(0.18).contains(center)) return false
+    if (!baseMapBounds(orthophoto.value).pad(0.06).contains(center)) return false
 
     const zoom = Math.min(Math.max(storedMapView.zoom, map.getMinZoom()), map.getMaxZoom())
     map.setView(center, zoom, { animate: false })
@@ -2550,6 +2594,13 @@ export function useMapApp() {
   watch(sidebarFooterOpen, persistMarkerFilters)
   watch(districtFilterOpen, persistMarkerFilters)
   watch(collapsedCategoryGroups, persistMarkerFilters, { deep: true })
+  watch(panelsTopOffset, updateZoomLimit)
+  watch(orthophoto, (enabled) => {
+    if (!map) return
+    baseLayer = setBaseMap(map, baseLayer, enabled)
+    updateZoomLimit()
+    persistMarkerFilters()
+  })
 
   onMounted(async () => {
     await loadLatestMapData()
@@ -2561,20 +2612,15 @@ export function useMapApp() {
     map = L.map(mapElement.value, {
       crs: L.CRS.Simple,
       minZoom: MIN_ZOOM,
-      maxZoom: 1,
-      maxBounds: bounds.pad(0.18),
+      maxZoom: MAX_ZOOM,
+      zoomSnap: 0,
       zoomControl: false,
       attributionControl: false,
     })
-    L.tileLayer(publicAssetUrl(MAP_TILE_URL), {
-      bounds,
-      minZoom: MIN_ZOOM,
-      maxNativeZoom: 0,
-      maxZoom: 1,
-      noWrap: true,
-      tileSize: TILE_SIZE,
-      keepBuffer: 3,
-    }).addTo(map)
+    baseLayer = setBaseMap(map, null, orthophoto.value)
+    updateZoomLimit()
+    map.on('resize', updateZoomLimit)
+    map.on('moveend', constrainView)
     L.control.zoom({ position: 'bottomright' }).addTo(map)
     markerLayer = createMarkerLayer().addTo(map)
     arrowLayer = L.layerGroup().addTo(map)
@@ -2596,7 +2642,6 @@ export function useMapApp() {
     })
     if (!restoreMapView()) resetView()
     updateMapView()
-    mapElement.value.dataset.minZoom = String(map.getMinZoom())
     mapElement.value.dataset.initialZoom = String(map.getZoom())
     renderMarkers()
     mapViewPersistenceReady = true
@@ -2692,6 +2737,7 @@ export function useMapApp() {
     locationForm,
     mapElement,
     mapView,
+    orthophoto,
     mergeAdjacentLocationsEnabled,
     moveSegmentPoint,
     navigationConnectionLabel,

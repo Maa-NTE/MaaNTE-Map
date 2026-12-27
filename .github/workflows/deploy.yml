@@ -20,6 +20,14 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+      - name: Checkout map tiles
+        uses: actions/checkout@v6
+        with:
+          repository: Maa-NTE/MapSource
+          path: .mapupdate/MapSource
+          sparse-checkout: |
+            tiles
+            ortho
       - name: Setup Node
         uses: actions/setup-node@v6
         with:
@@ -29,6 +37,15 @@ jobs:
         run: npm ci
       - name: Build
         run: npm run build
+        env:
+          MAANTE_MAPSOURCE_TILES_DIR: .mapupdate/MapSource/tiles
+      - name: Check static map and Pages size
+        run: |
+          test -f dist/mapsource-tiles/0/0/0.jpg
+          test -f dist/ortho/-3/0/0.webp
+          test -f dist/ortho/1/0/0.avif
+          du -sh dist
+          test "$(du -sb dist | cut -f1)" -lt 1000000000
       - name: Setup Pages
         uses: actions/configure-pages@v6
       - name: Upload artifact

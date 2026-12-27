@@ -17,6 +17,7 @@ scripts/*
 !scripts/qa-map.mjs
 !scripts/analyze-map-expansion.py
 !scripts/generate-map-source-tiles.py
+!scripts/generate-orthophoto.py
 __pycache__/
 *.log
 .local/

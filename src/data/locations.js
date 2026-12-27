@@ -10,10 +10,9 @@ export const MAP_CONFIG = mapData.map
 export const MAP_WIDTH = MAP_CONFIG.width
 export const MAP_HEIGHT = MAP_CONFIG.height
 export const TILE_SIZE = MAP_CONFIG.tileSize
-// Production tiles live in MapSource; local development serves the sibling
-// MapSource checkout through Vite so it cannot silently fall back to old tiles.
+// Use the same relative URL for dev and Pages when MapSource is available.
 export const MAP_TILE_URL = import.meta.env.VITE_MAP_TILE_URL
-  || (import.meta.env.DEV ? '/mapsource-tiles/{z}/{x}/{y}.jpg' : MAP_CONFIG.tileUrl)
+  || (import.meta.env.MAANTE_HAS_TILES ? '/mapsource-tiles/{z}/{x}/{y}.jpg' : MAP_CONFIG.tileUrl)
 export const MAP_LOCATOR_SOURCE_WIDTH =
   coordinateCalibration.sourceWidth || MAP_CONFIG.mapLocatorSourceWidth || 13056
 export const MAP_LOCATOR_SOURCE_HEIGHT =

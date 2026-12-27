@@ -11,15 +11,47 @@ npm run dev
 
 开发服务器默认运行在 `http://127.0.0.1:5173`
 
+## 实景地图与 GitHub Pages
+
+将 `MaaNTE-Map` 和 `MapSource` 放在同一父目录下。启动时检测到 `MapSource/ortho`
+就默认使用实景底图。右下角可切换“标准 / 实景”。两种底图使用同一套
+游戏坐标，实景包含标准地图以外的机场、雪山等区域。浏览器只请求当前视野需要的瓦片。
+
+```powershell
+npm ci
+npm run build
+npm run preview -- --base /MaaNTE-Map/
+```
+
+本地预览地址为 `http://127.0.0.1:4173/MaaNTE-Map/`。`dist/` 是可独立托管的静态站点，
+应通过 HTTP 访问。构建时 `tiles/` 会复制为 `mapsource-tiles/`，`ortho/` 保持原名。
+当前两套地图和应用资源合计约 664 MB。仓库使用 GitHub Actions 发布：先将实景瓦片推送到
+`Maa-NTE/MapSource` 默认分支，再推送本项目 `main` 或手动运行 `Deploy GitHub Pages`。
+在仓库 Settings → Pages 中选择 GitHub Actions。工作流检查两套瓦片并限制产物小于
+1,000,000,000 字节，参见 [GitHub Pages 限制](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)。
+
+### 从本机正交影像重新生成实景瓦片
+
+已有 `MapSource/ortho/` 时无需生成。仅在更新影像时使用带 AVIF 编码支持的 Pillow（本次使用 12.2.0），
+输入目录需包含 `NTE_10cm_preview.png` 和 `NTE_10cm_tiles/` 下的 1 倍、4 倍 PNG 分块。
+
+```powershell
+python -X utf8 scripts/generate-orthophoto.py D:\Anomaly\BetterPhotography --workers 8
+```
+
+`src/data/orthophoto.json` 定义左上角游戏坐标（厘米）、尺寸和采样间距。原图为
+101632 × 81172，10 厘米/像素。脚本按 `navi-coordinate-calibration.json` 投影，
+输出 512 像素 WebP（-6 至 0 级）和 780 像素 AVIF（1 级，约 10 厘米/像素）。
+每张图占用 512 个 Leaflet 像素，图外透明。保留负坐标目录和文件名。仅修复同一份影像的边缘时
+可添加 `--edges-only`；更换影像、标定或编码参数后应完整生成。
+
 ## 本地数据
 
 地图配置维护在 `src/data/map-data.json`，点位按分类存放在 `src/data/locations/*.json`，不再从第三方接口同步。配置文件包括：
 
 - `map`：底图像素尺寸、瓦片尺寸、世界原点像素与缩放比例。
-- `map.tileUrl`：MapSource 仓库的瓦片模板。生产构建默认读取
-  `https://raw.githubusercontent.com/Maa-NTE/MapSource/main/tiles/{z}/{x}/{y}.jpg`；
-  本地开发通过 Vite 映射到同一份 sibling `MapSource/tiles`，可用
-  `VITE_MAP_TILE_URL` 覆盖。
+- `map.tileUrl`：未找到本地标准瓦片时使用的远程模板。可用 `MAANTE_MAPSOURCE_TILES_DIR`
+  指定 `tiles` 目录，实景目录取其同级的 `ortho`。`VITE_MAP_TILE_URL` 可覆盖标准底图地址。
 - `categories`：本地分类定义。分类可通过 `isHidden: true` 暂时从浏览界面隐藏。
 - `locationFiles`：分类点位文件清单。每个文件为点位数组，支持多类型、描述、标签和截图。
 - `routes`：路线与有序路段。
@@ -224,9 +256,9 @@ pixelY = ((gameY - centerY) / sizeY + 0.5) * sourceHeight
 偏移约为 `(466, 3477)` 全分辨率像素，即定位坐标原点增加 `(233, 1738)`；
 `mapLocatorSourceWidth/Height` 从 `11264` 更新为 `13056`。已有真实坐标未修改。
 
-原始大图和压缩分层瓦片位于独立的
-[`Maa-NTE/MapSource`](https://github.com/Maa-NTE/MapSource) 仓库，Map 仓库只保留
-瓦片地址引用。`13-bigworldmap-2` 仅用于本地拼图对比，输出到 `output/map_bigworld_13-2.png`，
+压缩分层瓦片位于独立的
+[`Maa-NTE/MapSource`](https://github.com/Maa-NTE/MapSource) 仓库，原始大图保留在本机。
+`13-bigworldmap-2` 仅用于本地拼图对比，输出到 `output/map_bigworld_13-2.png`，
 不会进入 Git。
 
 ## 验证

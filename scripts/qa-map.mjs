@@ -120,8 +120,22 @@ try {
   assert.ok((await page.locator('.leaflet-tile-loaded').count()) > 0)
   assert.equal(await page.locator('.brand-mark').getAttribute('src'), '/logo.png')
   assert.equal(await page.title(), 'MaaNTE在线地图工具')
-  assert.equal(await page.locator('.map-canvas').getAttribute('data-min-zoom'), '-3')
+  const minZoom = Number(await page.locator('.map-canvas').getAttribute('data-min-zoom'))
+  assert.ok(minZoom > -6 && minZoom < -4)
   assert.equal(await page.locator('.map-canvas').getAttribute('data-initial-zoom'), '-3')
+  const layers = page.getByRole('group', { name: '地图显示' })
+  if (await layers.getByText('实景').count()) {
+    await page.locator('.orthophoto .leaflet-tile-loaded').first().waitFor()
+    const view = () => page.evaluate(() => JSON.parse(localStorage.getItem('nte-marker-filters')).mapView)
+    const initialView = await view()
+    await layers.getByText('标准').click()
+    await page.locator('.standard-map .leaflet-tile-loaded').first().waitFor()
+    assert.deepEqual(await view(), initialView)
+    await layers.getByText('实景').click()
+    await page.locator('.orthophoto .leaflet-tile-loaded').first().waitFor()
+    assert.deepEqual(await view(), initialView)
+    assert.ok(await page.locator('.map-marker:visible, .marker-cluster:visible').count() > 0)
+  }
   await page.getByText('实时定位', { exact: true }).click()
   await page.locator('.switch-row').filter({ hasText: '箭头保持居中' }).locator('input').uncheck()
   await page.evaluate(() => {
@@ -448,6 +462,28 @@ try {
       body: JSON.stringify(data),
     })
   }, initialMapData)
+
+  if (await layers.getByText('实景').count()) {
+    const zoomOut = page.locator('.leaflet-control-zoom-out')
+    while (await zoomOut.isEnabled()) {
+      const zoom = await page.evaluate(() => JSON.parse(localStorage.getItem('nte-marker-filters')).mapView.zoom)
+      await zoomOut.click({ modifiers: ['Shift'] })
+      await page.waitForFunction((prev) => JSON.parse(localStorage.getItem('nte-marker-filters')).mapView.zoom < prev, zoom)
+    }
+    await page.waitForFunction(() => {
+      const view = JSON.parse(localStorage.getItem('nte-marker-filters')).mapView
+      return view.zoom === Number(document.querySelector('.map-canvas').dataset.minZoom)
+    })
+    const corner = page.locator('.orthophoto .leaflet-tile-loaded[src$="/-1/-1.webp"]').first()
+    await corner.waitFor()
+    const alpha = await corner.evaluate((image) => {
+      const ctx = document.createElement('canvas').getContext('2d')
+      ctx.drawImage(image, 0, 0, 1, 1, 0, 0, 1, 1)
+      ctx.drawImage(image, image.naturalWidth - 1, image.naturalHeight - 1, 1, 1, 1, 0, 1, 1)
+      return [ctx.getImageData(0, 0, 1, 1).data[3], ctx.getImageData(1, 0, 1, 1).data[3]]
+    })
+    assert.deepEqual(alpha, [0, 255], 'Only the photographed part of the northwest tile should be opaque')
+  }
 
   await page.getByRole('button', { name: '路线' }).click()
   await page.locator('.route-panel').waitFor()
